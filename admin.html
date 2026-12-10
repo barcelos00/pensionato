@@ -105,6 +105,40 @@
           </article>
         </section>
 
+        <section class="stats-grid" aria-label="Indicadores operacionais">
+          <article class="stat-card">
+            <span class="stat-label">Locações ativas</span>
+            <strong class="stat-value" id="admin-stat-locacoes">—</strong>
+            <span class="stat-caption">ocupações em andamento</span>
+          </article>
+          <article class="stat-card">
+            <span class="stat-label">Próximas saídas</span>
+            <strong class="stat-value" id="admin-stat-saidas">—</strong>
+            <span class="stat-caption">nos próximos 7 dias</span>
+          </article>
+          <article class="stat-card">
+            <span class="stat-label">Cobranças atrasadas</span>
+            <strong class="stat-value" id="admin-stat-atrasadas">—</strong>
+            <span class="stat-caption">pagamentos pendentes</span>
+          </article>
+          <article class="stat-card stat-card-highlight">
+            <span class="stat-label">Receita pendente</span>
+            <strong class="stat-value" id="admin-stat-pendente">R$ 0,00</strong>
+            <span class="stat-caption">a receber neste mês</span>
+          </article>
+        </section>
+
+        <section class="panel operational-panel" aria-labelledby="occupancy-calendar-heading">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">PRÓXIMOS MOVIMENTOS</p>
+              <h2 id="occupancy-calendar-heading">Calendário de entradas e saídas</h2>
+            </div>
+            <input class="calendar-month" id="occupancy-month" type="month" aria-label="Mês do calendário">
+          </div>
+          <div class="occupancy-calendar" id="occupancy-calendar"></div>
+        </section>
+
         <section class="panel admin-settings" aria-labelledby="contact-settings-heading">
           <div class="panel-heading">
             <div>

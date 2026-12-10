@@ -22,6 +22,11 @@ let catalogHouses = [];
 let catalogWhatsAppNumber = "";
 let catalogSearchTerm = "";
 let catalogRefreshInProgress = false;
+let catalogTypeFilter = "";
+let catalogModeFilter = "";
+let catalogComfortFilter = "";
+let financeExportRows = [];
+let paymentProofEntry = null;
 
 function initializeTheme() {
   const storageKey = "pensionato-theme";
@@ -335,15 +340,20 @@ function renderCatalogHouse(house) {
 function renderCatalogRooms(roomList, house) {
   const list = document.getElementById("catalog-rooms");
   const count = document.getElementById("catalog-room-count");
+  const filteredRooms = roomList.filter((room) =>
+    (!catalogTypeFilter || room.tipo_acomodacao === catalogTypeFilter) &&
+    (!catalogModeFilter || room.modalidade_cobranca === catalogModeFilter) &&
+    (!catalogComfortFilter || room.nivel_conforto === catalogComfortFilter)
+  );
   list.replaceChildren();
-  count.textContent = `${roomList.length} ${roomList.length === 1 ? "acomodação disponível" : "acomodações disponíveis"}`;
+  count.textContent = `${filteredRooms.length} ${filteredRooms.length === 1 ? "acomodação disponível" : "acomodações disponíveis"}`;
 
-  if (!roomList.length) {
-    list.append(makeElement("p", "empty-state", "No momento, esta casa não tem acomodações disponíveis."));
+  if (!filteredRooms.length) {
+    list.append(makeElement("p", "empty-state", "Nenhuma acomodação corresponde aos filtros selecionados."));
     return;
   }
 
-  roomList.forEach((room) => {
+  filteredRooms.forEach((room) => {
     const card = makeElement("article", "room-card");
     card.append(createPhotoGallery(getPhotoUrls(room), `Foto: ${getAccommodationLabel(room)} ${room.numero}`, "room-gallery"));
     const content = makeElement("div", "room-card-content");
@@ -414,6 +424,22 @@ function bindCatalogEvents() {
   document.getElementById("catalog-search").addEventListener("input", (event) => {
     catalogSearchTerm = event.currentTarget.value;
     renderCatalogHouses();
+  });
+  const rerenderCatalogFilters = () => {
+    catalogTypeFilter = document.getElementById("catalog-type-filter").value;
+    catalogModeFilter = document.getElementById("catalog-mode-filter").value;
+    catalogComfortFilter = document.getElementById("catalog-comfort-filter").value;
+    const houseId = new URLSearchParams(window.location.search).get("casa");
+    if (houseId) openCatalogHouse(houseId, false).catch(showLoadError);
+  };
+  ["catalog-type-filter", "catalog-mode-filter", "catalog-comfort-filter"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", rerenderCatalogFilters);
+  });
+  document.getElementById("catalog-clear-filters").addEventListener("click", () => {
+    document.getElementById("catalog-type-filter").value = "";
+    document.getElementById("catalog-mode-filter").value = "";
+    document.getElementById("catalog-comfort-filter").value = "";
+    rerenderCatalogFilters();
   });
   document.getElementById("catalog-back").addEventListener("click", () => {
     const url = new URL(window.location.href);
@@ -944,11 +970,58 @@ async function signOutAdmin() {
   window.location.href = "admin.html";
 }
 
+function renderOccupancyCalendar(locacoes) {
+  const monthInput = document.getElementById("occupancy-month");
+  if (!monthInput) return;
+  const month = monthInput.value || getLocalMonthString();
+  const container = document.getElementById("occupancy-calendar");
+  container.replaceChildren();
+  const [year, monthNumber] = month.split("-").map(Number);
+  const firstDay = new Date(year, monthNumber - 1, 1);
+  const lastDay = new Date(year, monthNumber, 0);
+  const startOffset = (firstDay.getDay() + 6) % 7;
+  const grid = makeElement("div", "occupancy-calendar-grid");
+  ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"].forEach((label) => {
+    grid.append(makeElement("span", "calendar-weekday", label));
+  });
+  for (let index = 0; index < Math.ceil((startOffset + lastDay.getDate()) / 7) * 7; index += 1) {
+    const dayNumber = index - startOffset + 1;
+    const day = makeElement("div", "calendar-day");
+    if (dayNumber < 1 || dayNumber > lastDay.getDate()) {
+      day.classList.add("calendar-day-empty");
+    } else {
+      const date = `${month}-${String(dayNumber).padStart(2, "0")}`;
+      day.append(makeElement("strong", "calendar-day-number", String(dayNumber)));
+      locacoes.forEach((locacao) => {
+        const tenant = Array.isArray(locacao.inquilinos) ? locacao.inquilinos[0] : locacao.inquilinos;
+        const room = Array.isArray(locacao.quartos) ? locacao.quartos[0] : locacao.quartos;
+        if (locacao.data_inicio === date) {
+          day.append(makeElement("span", "calendar-event calendar-entry", `Entrada · ${tenant?.nome || "Inquilino"}`));
+        }
+        if (locacao.data_fim === date) {
+          day.append(makeElement("span", "calendar-event calendar-exit", `Saída · ${room?.numero ? `Nº ${room.numero}` : "Acomodação"}`));
+        }
+      });
+    }
+    grid.append(day);
+  }
+  container.append(grid);
+}
+
 async function loadAdminDashboard() {
-  const [houseCount, roomCount, availableHouseCount, settingsResult] = await Promise.all([
+  const month = getLocalMonthString();
+  const [houseCount, roomCount, availableHouseCount, locacoesResult, receiptsResult, settingsResult] = await Promise.all([
     getCount("casas"),
     getCount("quartos"),
     supabaseClient.from("casas").select("id", { count: "exact", head: true }).eq("disponivel", true),
+    supabaseClient
+      .from("locacoes")
+      .select("id, data_inicio, data_fim, modalidade, status, inquilinos(nome), quartos(numero, tipo_acomodacao, casas(nome))")
+      .eq("status", "ativa"),
+    supabaseClient
+      .from("recebimentos")
+      .select("valor, status, data_vencimento")
+      .eq("mes_referencia", month),
     supabaseClient
       .from("configuracoes_publicas")
       .select("whatsapp_numero")
@@ -957,13 +1030,31 @@ async function loadAdminDashboard() {
   ]);
 
   if (availableHouseCount.error) throw availableHouseCount.error;
+  if (locacoesResult.error) throw locacoesResult.error;
+  if (receiptsResult.error) throw receiptsResult.error;
   if (settingsResult.error) throw settingsResult.error;
 
   document.getElementById("admin-stat-casas").textContent = String(houseCount);
   document.getElementById("admin-stat-quartos").textContent = String(roomCount);
   document.getElementById("admin-stat-disponiveis").textContent = String(availableHouseCount.count ?? 0);
+
+  const today = localDateString();
+  const inSevenDays = localDateString(new Date(Date.now() + 7 * 86400000));
+  const activeLocacoes = locacoesResult.data ?? [];
+  const upcoming = activeLocacoes.filter((item) => item.data_fim >= today && item.data_fim <= inSevenDays);
+  const pendingReceipts = (receiptsResult.data ?? []).filter((item) => item.status === "Pendente");
+  const overdueReceipts = pendingReceipts.filter((item) => item.data_vencimento < today);
+  const pendingAmount = pendingReceipts.reduce((total, item) => total + Number(item.valor || 0), 0);
+
+  document.getElementById("admin-stat-locacoes").textContent = String(activeLocacoes.length);
+  document.getElementById("admin-stat-saidas").textContent = String(upcoming.length);
+  document.getElementById("admin-stat-atrasadas").textContent =
+    String(overdueReceipts.length);
+  document.getElementById("admin-stat-pendente").textContent = formatCurrency(pendingAmount);
   document.querySelector('#whatsapp-settings-form [name="whatsapp_numero"]').value =
     settingsResult.data?.whatsapp_numero ?? "";
+
+  renderOccupancyCalendar(activeLocacoes);
 }
 
 async function handleAdminSession(session) {
@@ -1150,20 +1241,21 @@ async function loadTenantRoomOptions() {
 }
 
 async function loadTenantOccupancies() {
+  const statusFilter = document.getElementById("tenant-status-filter")?.value || "ativa";
   const { data, error } = await supabaseClient
     .from("locacoes")
     .select("id, modalidade, data_inicio, data_fim, valor, despesas_regra, despesas_descricao, status, inquilinos(nome, telefone), quartos(numero, tipo_acomodacao, casas(nome))")
-    .eq("status", "ativa")
     .order("data_inicio", { ascending: false });
   if (error) throw error;
 
   const today = localDateString();
-  const currentOrUpcoming = (data ?? []).filter((occupancy) =>
-    occupancy.modalidade === "diaria"
-      ? occupancy.data_fim > today
-      : occupancy.data_fim >= today
-  );
-  renderTenantOccupancies(currentOrUpcoming);
+  const filtered = (data ?? []).filter((occupancy) => {
+    if (statusFilter === "todas") return true;
+    if (statusFilter === "ativa") return occupancy.status === "ativa" && (occupancy.modalidade === "diaria" ? occupancy.data_fim > today : occupancy.data_fim >= today);
+    if (statusFilter === "programada") return occupancy.status === "ativa" && occupancy.data_inicio > today;
+    return occupancy.status === statusFilter;
+  });
+  renderTenantOccupancies(filtered);
 }
 
 function renderTenantOccupancies(occupancies) {
@@ -1200,6 +1292,14 @@ function renderTenantOccupancies(occupancies) {
     const closeButton = makeElement("button", "button button-secondary button-small", "Encerrar");
     closeButton.type = "button";
     closeButton.addEventListener("click", () => endTenantOccupancy(occupancy));
+    const actions = makeElement("div", "tenant-row-actions");
+    actions.append(closeButton);
+    if (occupancy.status === "ativa") {
+      const renewButton = makeElement("button", "button button-primary button-small", "Renovar");
+      renewButton.type = "button";
+      renewButton.addEventListener("click", () => renewTenantOccupancy(occupancy));
+      actions.append(renewButton);
+    }
     const cells = [
       renterCell,
       locationCell,
@@ -1212,7 +1312,7 @@ function renderTenantOccupancies(occupancies) {
     cells.forEach((cell, index) => { cell.dataset.label = labels[index]; });
     cells[0].className = "";
     cells[1].className = "";
-    cells[5].append(closeButton);
+    cells[5].append(actions);
     cells.forEach((cell) => {
       if (cell.tagName !== "TD") {
         const wrapper = makeElement("td");
@@ -1310,11 +1410,49 @@ async function endTenantOccupancy(occupancy) {
   }
 }
 
+async function renewTenantOccupancy(occupancy) {
+  const defaultEnd = occupancy.modalidade === "mensal"
+    ? (() => {
+        const date = new Date(`${occupancy.data_fim}T00:00:00`);
+        date.setMonth(date.getMonth() + 1);
+        return localDateString(date);
+      })()
+    : occupancy.data_fim;
+  const newEnd = window.prompt("Nova data final da locação (AAAA-MM-DD):", defaultEnd);
+  if (!newEnd) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(newEnd) || newEnd <= occupancy.data_fim) {
+    showStatus("Informe uma data final posterior à data atual da locação.", "error");
+    return;
+  }
+  try {
+    const { data, error } = await supabaseClient
+      .from("locacoes")
+      .update({ data_fim: newEnd })
+      .eq("id", occupancy.id)
+      .eq("status", "ativa")
+      .select("id")
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) throw new Error("A locação não foi encontrada ou não está ativa.");
+    await loadTenantOccupancies();
+    showStatus(`Locação renovada até ${formatDate(newEnd)}. Gere manualmente as novas cobranças no financeiro.`, "warning");
+  } catch (error) {
+    showStatus(`Não foi possível renovar a locação. ${error.message || ""}`, "error");
+  }
+}
+
 async function initTenantPage() {
   if (!(await guardAdminPage("tenant-panel", ["add-tenant-button"]))) return;
   bindTenantFormEvents();
   document.getElementById("tenant-panel").hidden = false;
   document.getElementById("add-tenant-button").hidden = false;
+  document.getElementById("tenant-status-filter").addEventListener("change", async () => {
+    try {
+      await loadTenantOccupancies();
+    } catch (error) {
+      showLoadError(error);
+    }
+  });
   await loadTenantOccupancies();
 }
 
@@ -1389,7 +1527,17 @@ function renderFinanceTransactions(receivables, expenses) {
           ? `Pago em ${formatDate(item.source.data_pagamento)}`
           : "—"
       ));
+      if (item.kind === "recebimento" && isPaid) {
+        const receiptButton = makeElement("button", "button button-secondary button-small", "Gerar recibo");
+        receiptButton.type = "button";
+        receiptButton.addEventListener("click", () => generatePaymentReceipt(item.source));
+        action.append(receiptButton);
+      }
     }
+    const proofButton = makeElement("button", "button button-secondary button-small", "Comprovante");
+    proofButton.type = "button";
+    proofButton.addEventListener("click", () => attachPaymentProof(item));
+    action.append(proofButton);
 
     const summary = makeElement("div", "finance-entry-summary");
     summary.append(amount, action);
@@ -1398,9 +1546,55 @@ function renderFinanceTransactions(receivables, expenses) {
   });
 }
 
+function renderFinanceHouseReport(receipts, expenses, locacoes) {
+  const reportBody = document.getElementById("finance-house-report");
+  if (!reportBody) return;
+  const houseByLocacao = new Map();
+  locacoes.forEach((locacao) => {
+    const room = Array.isArray(locacao.quartos) ? locacao.quartos[0] : locacao.quartos;
+    const house = room?.casas ? (Array.isArray(room.casas) ? room.casas[0] : room.casas) : null;
+    houseByLocacao.set(String(locacao.id), house?.nome || "Casa não informada");
+  });
+  const report = new Map();
+  const ensure = (name) => {
+    if (!report.has(name)) report.set(name, { house: name, received: 0, pending: 0, expenses: 0 });
+    return report.get(name);
+  };
+  receipts.forEach((receipt) => {
+    const house = houseByLocacao.get(String(receipt.locacao_id)) || "Outras casas";
+    const row = ensure(house);
+    if (receipt.status === "Pago") row.received += Number(receipt.valor || 0);
+    if (receipt.status === "Pendente") row.pending += Number(receipt.valor || 0);
+  });
+  expenses.forEach((expense) => {
+    const row = ensure(expense.status === "Pago" ? "Despesas gerais" : "Despesas gerais");
+    row.expenses += Number(expense.valor || 0);
+  });
+  if (!report.size) ensure("Sem movimentações");
+  reportBody.replaceChildren();
+  financeExportRows = [];
+  report.forEach((row) => {
+    const tr = document.createElement("tr");
+    ["house", "received", "pending", "expenses", "balance"].forEach((field) => {
+      const value = field === "house"
+        ? row.house
+        : formatCurrency(field === "balance" ? row.received - row.expenses : row[field]);
+      tr.append(makeElement("td", "", value));
+    });
+    reportBody.append(tr);
+    financeExportRows.push({
+      casa: row.house,
+      recebido: row.received,
+      a_receber: row.pending,
+      despesas: row.expenses,
+      saldo: row.received - row.expenses
+    });
+  });
+}
+
 async function loadFinanceDashboard() {
   const month = getFinanceMonthString();
-  const [receiptsResult, expensesResult] = await Promise.all([
+  const [receiptsResult, expensesResult, locacoesResult] = await Promise.all([
     supabaseClient
       .from("recebimentos")
       .select("id, locacao_id, inquilino_id, categoria, descricao, valor, data_vencimento, mes_referencia, status, data_pagamento")
@@ -1408,10 +1602,14 @@ async function loadFinanceDashboard() {
     supabaseClient
       .from("despesas")
       .select("id, titulo, valor, categoria, tipo, status, mes_referencia, data_vencimento, data_pagamento, ratear")
-      .eq("mes_referencia", month)
+      .eq("mes_referencia", month),
+    supabaseClient
+      .from("locacoes")
+      .select("id, quartos(casas(nome))")
   ]);
   if (receiptsResult.error) throw receiptsResult.error;
   if (expensesResult.error) throw expensesResult.error;
+  if (locacoesResult.error) throw locacoesResult.error;
 
   const receipts = receiptsResult.data ?? [];
   const expenses = expensesResult.data ?? [];
@@ -1432,6 +1630,7 @@ async function loadFinanceDashboard() {
     `${paidExpenses.length} ${paidExpenses.length === 1 ? "despesa paga" : "despesas pagas"} · ${expenses.filter((entry) => entry.status === "Pendente").length} pendentes`;
   document.getElementById("finance-balance").textContent =
     formatCurrency(sum(paidReceipts) - sum(paidExpenses));
+  renderFinanceHouseReport(receipts, expenses, locacoesResult.data ?? []);
   renderFinanceTransactions(receipts, expenses);
 }
 
@@ -1509,6 +1708,66 @@ async function saveAccommodationRate(event, accommodationId, input, button) {
   } finally {
     button.disabled = false;
   }
+}
+
+function attachPaymentProof(entry) {
+  paymentProofEntry = entry;
+  const input = document.getElementById("payment-proof-file");
+  if (input) input.click();
+}
+
+async function uploadPaymentProof(file) {
+  if (!paymentProofEntry) return;
+  if (file.size > 10 * 1024 * 1024) {
+    showStatus("O comprovante precisa ter no máximo 10 MB.", "error");
+    return;
+  }
+  if (!["image/jpeg", "image/png", "image/webp", "image/pdf", "application/pdf"].includes(file.type)) {
+    showStatus("Envie uma imagem JPG, PNG, WebP ou PDF.", "error");
+    return;
+  }
+  const extension = file.type === "application/pdf" || file.type === "image/pdf"
+    ? "pdf"
+    : ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[file.type]);
+  const path = `comprovantes/${makeUniqueFileId()}.${extension}`;
+  try {
+    const { error: uploadError } = await supabaseClient.storage
+      .from(HOUSE_PHOTO_BUCKET)
+      .upload(path, file, { cacheControl: "3600", contentType: file.type, upsert: false });
+    if (uploadError) throw uploadError;
+    const { data } = supabaseClient.storage.from(HOUSE_PHOTO_BUCKET).getPublicUrl(path);
+    const table = paymentProofEntry.kind === "recebimento" ? "recebimentos" : "despesas";
+    const { error } = await supabaseClient
+      .from(table)
+      .update({ comprovante_url: data.publicUrl })
+      .eq("id", paymentProofEntry.id)
+      .select("id")
+      .maybeSingle();
+    if (error) throw error;
+    showStatus("Comprovante anexado com sucesso.", "success");
+  } catch (error) {
+    showStatus(`Não foi possível anexar o comprovante. ${error.message || ""}`, "error");
+  } finally {
+    paymentProofEntry = null;
+  }
+}
+
+function generatePaymentReceipt(receipt) {
+  const printWindow = window.open("", "_blank", "width=720,height=900");
+  if (!printWindow) {
+    showStatus("Permita pop-ups para gerar o recibo em PDF.", "warning");
+    return;
+  }
+  const amount = formatCurrency(receipt.valor);
+  const date = formatDate(receipt.data_pagamento);
+  printWindow.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Recibo</title>
+    <style>body{font-family:Arial,sans-serif;color:#1b241f;padding:48px}.recibo{max-width:620px;margin:auto;border:1px solid #ccd4ce;padding:36px}.eyebrow{color:#1c5d40;font-size:12px;font-weight:bold}.valor{font-size:30px;color:#1c5d40}.detalhes{margin-top:28px;line-height:1.8}.assinatura{margin-top:54px;border-top:1px solid #777;padding-top:8px;text-align:center}@media print{button{display:none}}</style></head>
+    <body><div class="recibo"><p class="eyebrow">PENSIONATO PRO · RECIBO DE PAGAMENTO</p><h1>Comprovante de recebimento</h1>
+    <p>Recebemos a importância de <strong class="valor">${amount}</strong> referente a:</p>
+    <p><strong>${receipt.descricao || "Pagamento"}</strong></p><div class="detalhes">
+    <div>Categoria: ${receipt.categoria || "Outro"}</div><div>Data do pagamento: ${date}</div><div>Mês de referência: ${receipt.mes_referencia || "—"}</div></div>
+    <div class="assinatura">Responsável pelo Pensionato</div><button onclick="window.print()">Salvar como PDF / Imprimir</button></div></body></html>`);
+  printWindow.document.close();
 }
 
 async function markFinanceEntryPaid(entry) {
@@ -1641,10 +1900,42 @@ async function initFinancePage() {
       showLoadError(error);
     }
   });
+  document.getElementById("payment-proof-file").addEventListener("change", async (event) => {
+    const file = event.currentTarget.files[0];
+    event.currentTarget.value = "";
+    if (file) await uploadPaymentProof(file);
+  });
+  document.getElementById("export-finance-csv").addEventListener("click", () => {
+    if (!financeExportRows.length) {
+      showStatus("Não há dados para exportar neste mês.", "warning");
+      return;
+    }
+    const headers = ["Casa", "Recebido", "A receber", "Despesas", "Saldo"];
+    const lines = [headers, ...financeExportRows.map((row) => [
+      row.casa,
+      row.recebido.toFixed(2).replace(".", ","),
+      row.a_receber.toFixed(2).replace(".", ","),
+      row.despesas.toFixed(2).replace(".", ","),
+      row.saldo.toFixed(2).replace(".", ",")
+    ])];
+    const csv = lines.map((line) => line.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(";")).join("\r\n");
+    const blob = new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `relatorio-financeiro-${monthInput.value}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  });
   await Promise.all([loadFinanceDashboard(), loadAccommodationRates()]);
 }
 
 async function initAdmin() {
+  const occupancyMonth = document.getElementById("occupancy-month");
+  if (occupancyMonth) {
+    occupancyMonth.value = getLocalMonthString();
+    occupancyMonth.addEventListener("change", () => loadAdminDashboard().catch(showLoadError));
+  }
   document.getElementById("copy-admin-sql").addEventListener("click", async (event) => {
     const button = event.currentTarget;
     const emailInput = document.getElementById("admin-role-email");

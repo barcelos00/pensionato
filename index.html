@@ -29,6 +29,34 @@
         <span aria-hidden="true">⌕</span>
         <input id="catalog-search" type="search" placeholder="Busque por casa ou bairro" aria-label="Buscar por casa ou bairro">
       </label>
+      <div class="catalog-filters" aria-label="Filtros do catálogo">
+        <label>
+          <span>Tipo</span>
+          <select id="catalog-type-filter">
+            <option value="">Todos</option>
+            <option value="quarto">Quarto</option>
+            <option value="apartamento">Apartamento</option>
+          </select>
+        </label>
+        <label>
+          <span>Cobrança</span>
+          <select id="catalog-mode-filter">
+            <option value="">Todas</option>
+            <option value="mensal">Mensal</option>
+            <option value="diaria">Diária</option>
+          </select>
+        </label>
+        <label>
+          <span>Conforto</span>
+          <select id="catalog-comfort-filter">
+            <option value="">Todos</option>
+            <option value="Essencial">Essencial</option>
+            <option value="Confortável">Confortável</option>
+            <option value="Completo">Completo</option>
+          </select>
+        </label>
+        <button class="button button-secondary" id="catalog-clear-filters" type="button">Limpar filtros</button>
+      </div>
     </section>
 
     <section class="notice" id="app-status" role="status" aria-live="polite" hidden></section>

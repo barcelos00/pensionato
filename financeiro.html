@@ -43,6 +43,7 @@
       <section class="notice" id="app-status" role="status" aria-live="polite" hidden></section>
 
       <section class="finance-content" id="finance-content" hidden>
+        <input id="payment-proof-file" type="file" accept="image/*,application/pdf" hidden>
         <div class="finance-toolbar">
           <label class="month-picker">
             <span>Mês de referência</span>
@@ -97,6 +98,24 @@
           </div>
           <div class="finance-entry-list" id="finance-entry-list" aria-live="polite">
             <p class="empty-state">Carregando movimentações...</p>
+          </div>
+        </section>
+
+        <section class="panel report-panel" aria-labelledby="finance-report-heading">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">RELATÓRIO DO MÊS</p>
+              <h2 id="finance-report-heading">Resumo por casa</h2>
+            </div>
+            <button class="button button-secondary" id="export-finance-csv" type="button">Exportar CSV</button>
+          </div>
+          <div class="report-table-wrap">
+            <table class="report-table">
+              <thead>
+                <tr><th>Casa</th><th>Recebido</th><th>A receber</th><th>Despesas</th><th>Saldo</th></tr>
+              </thead>
+              <tbody id="finance-house-report"></tbody>
+            </table>
           </div>
         </section>
         <p class="privacy-note">Os valores e movimentações ficam restritos à administração. Use “Nova despesa” para registrar uma saída e “Marcar pago” para atualizar o status.</p>

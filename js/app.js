@@ -3,6 +3,7 @@ const publicSupabaseClient = window.pensionatoPublicSupabase;
 const page = document.body.dataset.page;
 const statusNotice = document.getElementById("app-status");
 const HOUSE_PHOTO_BUCKET = "pensionato-uploads";
+const PAYMENT_PROOF_BUCKET = "pensionato-private-documents";
 const HOUSE_PHOTO_MAX_SIZE = 10 * 1024 * 1024;
 const HOUSE_PHOTO_TYPES = new Map([
   ["image/jpeg", "jpg"],
@@ -99,6 +100,16 @@ function makeElement(tag, className, text) {
   if (className) element.className = className;
   if (text !== undefined) element.textContent = text;
   return element;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[character]);
 }
 
 function safeImageUrl(value) {
@@ -1289,16 +1300,18 @@ function renderTenantOccupancies(occupancies) {
       rateio: "Rateio igual",
       outra: occupancy.despesas_descricao || "Outra forma"
     };
-    const closeButton = makeElement("button", "button button-secondary button-small", "Encerrar");
-    closeButton.type = "button";
-    closeButton.addEventListener("click", () => endTenantOccupancy(occupancy));
     const actions = makeElement("div", "tenant-row-actions");
-    actions.append(closeButton);
     if (occupancy.status === "ativa") {
+      const closeButton = makeElement("button", "button button-secondary button-small", "Encerrar");
+      closeButton.type = "button";
+      closeButton.addEventListener("click", () => endTenantOccupancy(occupancy));
+      actions.append(closeButton);
       const renewButton = makeElement("button", "button button-primary button-small", "Renovar");
       renewButton.type = "button";
       renewButton.addEventListener("click", () => renewTenantOccupancy(occupancy));
       actions.append(renewButton);
+    } else {
+      actions.append(makeElement("span", "table-secondary-text", "—"));
     }
     const cells = [
       renterCell,
@@ -1411,31 +1424,34 @@ async function endTenantOccupancy(occupancy) {
 }
 
 async function renewTenantOccupancy(occupancy) {
+  const [year, month, day] = occupancy.data_fim.split("-").map(Number);
+  const nextMonth = new Date(Date.UTC(year, month, 1));
+  const lastDayOfNextMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
   const defaultEnd = occupancy.modalidade === "mensal"
-    ? (() => {
-        const date = new Date(`${occupancy.data_fim}T00:00:00`);
-        date.setMonth(date.getMonth() + 1);
-        return localDateString(date);
-      })()
+    ? `${nextMonth.getUTCFullYear()}-${String(nextMonth.getUTCMonth() + 1).padStart(2, "0")}-${String(Math.min(day, lastDayOfNextMonth)).padStart(2, "0")}`
     : occupancy.data_fim;
   const newEnd = window.prompt("Nova data final da locação (AAAA-MM-DD):", defaultEnd);
   if (!newEnd) return;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(newEnd) || newEnd <= occupancy.data_fim) {
+  const parsedEnd = /^\d{4}-\d{2}-\d{2}$/.test(newEnd)
+    ? new Date(`${newEnd}T00:00:00Z`)
+    : null;
+  if (!parsedEnd || Number.isNaN(parsedEnd.getTime()) || parsedEnd.toISOString().slice(0, 10) !== newEnd || newEnd <= occupancy.data_fim) {
     showStatus("Informe uma data final posterior à data atual da locação.", "error");
     return;
   }
   try {
-    const { data, error } = await supabaseClient
-      .from("locacoes")
-      .update({ data_fim: newEnd })
-      .eq("id", occupancy.id)
-      .eq("status", "ativa")
-      .select("id")
-      .maybeSingle();
+    const { data, error } = await supabaseClient.rpc("renovar_locacao_financeira", {
+      p_locacao_id: occupancy.id,
+      p_data_fim: newEnd
+    });
     if (error) throw error;
-    if (!data) throw new Error("A locação não foi encontrada ou não está ativa.");
     await loadTenantOccupancies();
-    showStatus(`Locação renovada até ${formatDate(newEnd)}. Gere manualmente as novas cobranças no financeiro.`, "warning");
+    const created = Number(data?.cobrancas_geradas || 0);
+    const updated = Number(data?.cobrancas_atualizadas || 0);
+    showStatus(
+      `Locação renovada até ${formatDate(newEnd)}. ${created} nova(s) cobrança(s) criada(s) e ${updated} cobrança(s) pendente(s) atualizada(s).`,
+      "success"
+    );
   } catch (error) {
     showStatus(`Não foi possível renovar a locação. ${error.message || ""}`, "error");
   }
@@ -1534,7 +1550,13 @@ function renderFinanceTransactions(receivables, expenses) {
         action.append(receiptButton);
       }
     }
-    const proofButton = makeElement("button", "button button-secondary button-small", "Comprovante");
+    if (item.source.comprovante_path) {
+      const viewProofButton = makeElement("button", "button button-secondary button-small", "Ver comprovante");
+      viewProofButton.type = "button";
+      viewProofButton.addEventListener("click", () => openPaymentProof(item.source.comprovante_path));
+      action.append(viewProofButton);
+    }
+    const proofButton = makeElement("button", "button button-secondary button-small", "Anexar comprovante");
     proofButton.type = "button";
     proofButton.addEventListener("click", () => attachPaymentProof(item));
     action.append(proofButton);
@@ -1597,11 +1619,11 @@ async function loadFinanceDashboard() {
   const [receiptsResult, expensesResult, locacoesResult] = await Promise.all([
     supabaseClient
       .from("recebimentos")
-      .select("id, locacao_id, inquilino_id, categoria, descricao, valor, data_vencimento, mes_referencia, status, data_pagamento")
+      .select("id, locacao_id, inquilino_id, categoria, descricao, valor, data_vencimento, mes_referencia, status, data_pagamento, comprovante_path")
       .eq("mes_referencia", month),
     supabaseClient
       .from("despesas")
-      .select("id, titulo, valor, categoria, tipo, status, mes_referencia, data_vencimento, data_pagamento, ratear")
+      .select("id, titulo, valor, categoria, tipo, status, mes_referencia, data_vencimento, data_pagamento, ratear, comprovante_path")
       .eq("mes_referencia", month),
     supabaseClient
       .from("locacoes")
@@ -1716,37 +1738,69 @@ function attachPaymentProof(entry) {
   if (input) input.click();
 }
 
+async function openPaymentProof(path) {
+  try {
+    const { data, error } = await supabaseClient.storage
+      .from(PAYMENT_PROOF_BUCKET)
+      .createSignedUrl(path, 60);
+    if (error) throw error;
+    if (!data?.signedUrl) throw new Error("O Supabase não retornou um link temporário para o comprovante.");
+    const link = document.createElement("a");
+    link.href = data.signedUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.click();
+  } catch (error) {
+    showStatus(`Não foi possível abrir o comprovante. ${error.message || ""}`, "error");
+  }
+}
+
 async function uploadPaymentProof(file) {
   if (!paymentProofEntry) return;
   if (file.size > 10 * 1024 * 1024) {
     showStatus("O comprovante precisa ter no máximo 10 MB.", "error");
     return;
   }
-  if (!["image/jpeg", "image/png", "image/webp", "image/pdf", "application/pdf"].includes(file.type)) {
+  if (!["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(file.type)) {
     showStatus("Envie uma imagem JPG, PNG, WebP ou PDF.", "error");
     return;
   }
-  const extension = file.type === "application/pdf" || file.type === "image/pdf"
+  const extension = file.type === "application/pdf"
     ? "pdf"
     : ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[file.type]);
   const path = `comprovantes/${makeUniqueFileId()}.${extension}`;
+  const table = paymentProofEntry.kind === "recebimento" ? "recebimentos" : "despesas";
+  let uploaded = false;
   try {
     const { error: uploadError } = await supabaseClient.storage
-      .from(HOUSE_PHOTO_BUCKET)
+      .from(PAYMENT_PROOF_BUCKET)
       .upload(path, file, { cacheControl: "3600", contentType: file.type, upsert: false });
     if (uploadError) throw uploadError;
-    const { data } = supabaseClient.storage.from(HOUSE_PHOTO_BUCKET).getPublicUrl(path);
-    const table = paymentProofEntry.kind === "recebimento" ? "recebimentos" : "despesas";
-    const { error } = await supabaseClient
+    uploaded = true;
+    const { data, error } = await supabaseClient
       .from(table)
-      .update({ comprovante_url: data.publicUrl })
+      .update({ comprovante_path: path })
       .eq("id", paymentProofEntry.id)
       .select("id")
       .maybeSingle();
     if (error) throw error;
-    showStatus("Comprovante anexado com sucesso.", "success");
+    if (!data) throw new Error("A movimentação não foi encontrada ou não pôde ser atualizada.");
+    let refreshWarning = "";
+    try {
+      await loadFinanceDashboard();
+    } catch (refreshError) {
+      refreshWarning = ` O comprovante foi salvo, mas a tela não atualizou: ${refreshError.message || "erro desconhecido."}`;
+    }
+    showStatus(`Comprovante anexado com sucesso.${refreshWarning}`, refreshWarning ? "warning" : "success");
   } catch (error) {
-    showStatus(`Não foi possível anexar o comprovante. ${error.message || ""}`, "error");
+    let message = `Não foi possível anexar o comprovante. ${error.message || ""}`;
+    if (uploaded) {
+      const { error: cleanupError } = await supabaseClient.storage
+        .from(PAYMENT_PROOF_BUCKET)
+        .remove([path]);
+      if (cleanupError) message += ` Também não foi possível remover o arquivo enviado: ${cleanupError.message}`;
+    }
+    showStatus(message, "error");
   } finally {
     paymentProofEntry = null;
   }
@@ -1760,12 +1814,15 @@ function generatePaymentReceipt(receipt) {
   }
   const amount = formatCurrency(receipt.valor);
   const date = formatDate(receipt.data_pagamento);
+  const description = escapeHtml(receipt.descricao || "Pagamento");
+  const category = escapeHtml(receipt.categoria || "Outro");
+  const referenceMonth = escapeHtml(receipt.mes_referencia || "—");
   printWindow.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Recibo</title>
     <style>body{font-family:Arial,sans-serif;color:#1b241f;padding:48px}.recibo{max-width:620px;margin:auto;border:1px solid #ccd4ce;padding:36px}.eyebrow{color:#1c5d40;font-size:12px;font-weight:bold}.valor{font-size:30px;color:#1c5d40}.detalhes{margin-top:28px;line-height:1.8}.assinatura{margin-top:54px;border-top:1px solid #777;padding-top:8px;text-align:center}@media print{button{display:none}}</style></head>
     <body><div class="recibo"><p class="eyebrow">PENSIONATO PRO · RECIBO DE PAGAMENTO</p><h1>Comprovante de recebimento</h1>
     <p>Recebemos a importância de <strong class="valor">${amount}</strong> referente a:</p>
-    <p><strong>${receipt.descricao || "Pagamento"}</strong></p><div class="detalhes">
-    <div>Categoria: ${receipt.categoria || "Outro"}</div><div>Data do pagamento: ${date}</div><div>Mês de referência: ${receipt.mes_referencia || "—"}</div></div>
+    <p><strong>${description}</strong></p><div class="detalhes">
+    <div>Categoria: ${category}</div><div>Data do pagamento: ${date}</div><div>Mês de referência: ${referenceMonth}</div></div>
     <div class="assinatura">Responsável pelo Pensionato</div><button onclick="window.print()">Salvar como PDF / Imprimir</button></div></body></html>`);
   printWindow.document.close();
 }
